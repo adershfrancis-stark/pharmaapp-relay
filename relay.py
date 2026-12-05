@@ -257,15 +257,40 @@ class Handler(BaseHTTPRequestHandler):
     def error(self, status, message):
         self.reply(status, {"error": message})
 
+    def read_chunked(self):
+        """Body sent with 'Transfer-Encoding: chunked' (no Content-Length); None if too large or damaged"""
+        raw = b""
+        while True:
+            line = self.rfile.readline(64)
+            try:
+                size = int(line.split(b";")[0].strip(), 16)
+            except ValueError:
+                return None
+            if size == 0:
+                while self.rfile.readline(1024) not in (b"\r\n", b"\n", b""):
+                    pass
+                return raw
+            if len(raw) + size > MAX_BODY:
+                return None
+            raw += self.rfile.read(size)
+            self.rfile.readline(4)
+
     def read_json(self):
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = -1
-        if length < 0 or length > MAX_BODY:
-            self.error(413, "Request too large")
-            return None
-        raw = self.rfile.read(length) if length else b""
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            raw = self.read_chunked()
+            if raw is None:
+                self.close_connection = True
+                self.error(413, "Request too large or damaged")
+                return None
+        else:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_BODY:
+                self.error(413, "Request too large")
+                return None
+            raw = self.rfile.read(length) if length else b""
         try:
             return json.loads(raw.decode("utf-8")) if raw else {}
         except ValueError:
